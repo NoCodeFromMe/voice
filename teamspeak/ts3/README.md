@@ -35,3 +35,14 @@ resources, and it is started again as soon as a client tries to connect.
 * Only the default voice port (`SERVER_PORT`) is checked for clients and wakes the server. Do not enable this with
   several virtual servers.
 * Servers created with an older version of this egg have to be reinstalled once to get `ts3_wrapper.sh`.
+
+## Locale
+
+The server runs with the German locale `de_DE.UTF-8`. This avoids the TeamSpeak warning
+`The system locale is set to "C"`. The console output of TeamSpeak stays in English.
+
+* The locale is built on the first start and stored in the `locale` folder of the server (about 3 MB). If the folder is
+  deleted, it is built again on the next start.
+* If it cannot be built, `C.UTF-8` is used instead.
+* Numbers keep the decimal point (`LC_NUMERIC=C.UTF-8`).
+* This also applies if Auto Shutdown is disabled. Existing servers have to be reinstalled once to get the change.

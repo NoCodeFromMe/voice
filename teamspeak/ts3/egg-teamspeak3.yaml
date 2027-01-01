@@ -50,6 +50,20 @@ scripts:
       #
       # Usage: bash ./ts3_wrapper.sh ./ts3server <ts3server parameters>
 
+      # German UTF-8 locale. The image does not include it, so it is built once in
+      # ./locale (no root needed). Falls back to C.UTF-8 if that is not possible.
+      # Numbers keep the decimal point, a comma could break the values TeamSpeak stores.
+      unset LC_ALL
+      if [ ! -f ./locale/de_DE.UTF-8/LC_CTYPE ]; then
+          mkdir -p ./locale
+          localedef -c -i de_DE -f UTF-8 ./locale/de_DE.UTF-8 >/dev/null 2>&1
+      fi
+      if [ -f ./locale/de_DE.UTF-8/LC_CTYPE ]; then
+          export LOCPATH="${PWD}/locale" LC_NUMERIC=C.UTF-8 LANG=de_DE.UTF-8
+      else
+          export LC_ALL=C.UTF-8
+      fi
+
       # Feature disabled: behave exactly as if ts3server was started directly.
       if [ "${AUTO_SHUTDOWN}" != "1" ] && [ "${AUTO_SHUTDOWN}" != "true" ]; then
           exec "$@"
