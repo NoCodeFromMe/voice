@@ -12,3 +12,26 @@
 | Voice   | 9987    |
 | Query   | 10011   |
 | File    | 30033   |
+
+## Auto Shutdown
+
+Optional feature, disabled by default. While nobody is online the TeamSpeak process is stopped to save
+resources, and it is started again as soon as a client tries to connect.
+
+| Variable              | Description                                        | default |
+|-----------------------|----------------------------------------------------|---------|
+| `AUTO_SHUTDOWN`       | Turns the feature on (`1`) or off (`0`)            | 0       |
+| `AUTO_SHUTDOWN_DELAY` | Minutes without clients before the server is stopped (1-1440) | 15      |
+| `SERVERADMIN_PASSWORD` | Password for the `serveradmin` query account, required for this feature (8-32 letters/numbers) | empty |
+
+* All three variables can be changed by the user. Restart the server to apply a change.
+* Only the TeamSpeak process is stopped. The container keeps running to listen for connection attempts, so the
+  panel still shows the server as online.
+* The first connection attempt wakes the server. If the client times out while it is starting, connect again.
+* TeamSpeak only reveals who is online after a `serveradmin` login. Therefore `SERVERADMIN_PASSWORD` must be set and
+  `Query Protocols` must contain `raw`. Otherwise the server keeps running and a warning is shown in the console.
+* While the feature is enabled, `SERVERADMIN_PASSWORD` replaces the current `serveradmin` password on every start.
+* Music bots count as clients and keep the server running.
+* Only the default voice port (`SERVER_PORT`) is checked for clients and wakes the server. Do not enable this with
+  several virtual servers.
+* Servers created with an older version of this egg have to be reinstalled once to get `ts3_wrapper.sh`.

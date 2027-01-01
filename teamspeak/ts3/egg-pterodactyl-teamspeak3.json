@@ -13,7 +13,7 @@
         "Debian": "ghcr.io\/pelican-eggs\/yolks:debian"
     },
     "file_denylist": [],
-    "startup": ".\/ts3server default_voice_port={{SERVER_PORT}} query_port={{QUERY_PORT}} filetransfer_ip=0.0.0.0 filetransfer_port={{FILE_TRANSFER}} query_http_port={{QUERY_HTTP}} query_ssh_port={{QUERY_SSH}} query_protocols={{QUERY_PROTOCOLS_VAR}} license_accepted=1",
+    "startup": "bash .\/ts3_wrapper.sh .\/ts3server default_voice_port={{SERVER_PORT}} query_port={{QUERY_PORT}} filetransfer_ip=0.0.0.0 filetransfer_port={{FILE_TRANSFER}} query_http_port={{QUERY_HTTP}} query_ssh_port={{QUERY_SSH}} query_protocols={{QUERY_PROTOCOLS_VAR}} license_accepted=1",
     "config": {
         "files": "[]",
         "startup": "{\n    \"done\": \"listening on 0.0.0.0:\"\n}",
@@ -22,7 +22,7 @@
     },
     "scripts": {
         "installation": {
-            "script": "#!\/bin\/ash\n# TS3 Installation Script\n#\n# Server Files: \/mnt\/server\n\nif [ -z ${TS_VERSION} ] || [ ${TS_VERSION} == latest ]; then\n    TS_VERSION=$(curl -sSL https:\/\/teamspeak.com\/versions\/server.json | jq -r '.linux.x86_64.version')\nfi\n\ncd \/mnt\/server\n\necho -e \"getting files from http:\/\/files.teamspeak-services.com\/releases\/server\/${TS_VERSION}\/teamspeak3-server_linux_amd64-${TS_VERSION}.tar.bz2\" \ncurl -L http:\/\/files.teamspeak-services.com\/releases\/server\/${TS_VERSION}\/teamspeak3-server_linux_amd64-${TS_VERSION}.tar.bz2 | tar -xvj --strip-components=1\ncp .\/redist\/libmariadb.so.2 .\/",
+            "script": "#!\/bin\/ash\n# TS3 Installation Script\n#\n# Server Files: \/mnt\/server\n\nif [ -z ${TS_VERSION} ] || [ ${TS_VERSION} == latest ]; then\n    TS_VERSION=$(curl -sSL https:\/\/teamspeak.com\/versions\/server.json | jq -r '.linux.x86_64.version')\nfi\n\ncd \/mnt\/server\n\necho -e \"getting files from http:\/\/files.teamspeak-services.com\/releases\/server\/${TS_VERSION}\/teamspeak3-server_linux_amd64-${TS_VERSION}.tar.bz2\" \ncurl -L http:\/\/files.teamspeak-services.com\/releases\/server\/${TS_VERSION}\/teamspeak3-server_linux_amd64-${TS_VERSION}.tar.bz2 | tar -xvj --strip-components=1\ncp .\/redist\/libmariadb.so.2 .\/\n\n# Wrapper script for the auto shutdown \/ wake-up feature\ncat > .\/ts3_wrapper.sh <<'WRAPPER_EOF'\n#!\/bin\/bash\n# TS3 Wrapper Script - stops the TeamSpeak process while nobody is online and\n# starts it again as soon as a client tries to connect.\n#\n# Usage: bash .\/ts3_wrapper.sh .\/ts3server <ts3server parameters>\n\n# Feature disabled: behave exactly as if ts3server was started directly.\nif [ \"${AUTO_SHUTDOWN}\" != \"1\" ] && [ \"${AUTO_SHUTDOWN}\" != \"true\" ]; then\n    exec \"$@\"\nfi\n\nDELAY=${AUTO_SHUTDOWN_DELAY}\n[[ \"${DELAY}\" =~ ^[1-9][0-9]*$ ]] || DELAY=15\nCHECK_INTERVAL=30\n# TeamSpeak only reveals the client list after a login, so set a known password.\nif [ -n \"${SERVERADMIN_PASSWORD}\" ]; then\n    set -- \"$@\" \"serveradmin_password=${SERVERADMIN_PASSWORD}\"\nfi\nCHILD=\"\"\nSTOPPING=0\n\nlog() { echo \"[Auto-Shutdown] $*\"; }\n\n# Panel stop button: pass the stop on to ts3server (or to the wake-up listener).\non_stop() {\n    STOPPING=1\n    [ -n \"${CHILD}\" ] && kill -TERM \"${CHILD}\" 2>\/dev\/null\n}\ntrap on_stop INT TERM\n\n# Own session, so a stop signal reaches ts3server only once (through on_stop).\nrun_child() {\n    setsid \"$@\" <\/dev\/null &\n    CHILD=$!\n    [ \"${STOPPING}\" = 1 ] && kill -TERM \"${CHILD}\" 2>\/dev\/null\n}\n\n# \"wait\" returns early when a signal arrives, so repeat it until the child is gone.\nwait_child() {\n    local code\n    while true; do\n        wait \"${CHILD}\"\n        code=$?\n        kill -0 \"${CHILD}\" 2>\/dev\/null || break\n    done\n    CHILD=\"\"\n    return \"${code}\"\n}\n\n# Prints the number of connected voice clients (ServerQuery connections are not\n# counted). Fails if the number could not be determined.\nonline_clients() {\n    local reply\n    [ -n \"${SERVERADMIN_PASSWORD}\" ] || return 1\n    reply=$(\n        exec 2>\/dev\/null\n        exec 3<>\"\/dev\/tcp\/127.0.0.1\/${QUERY_PORT}\" || exit 1\n        printf 'login serveradmin %s\\nuse port=%s\\nclientlist\\nquit\\n' \"${SERVERADMIN_PASSWORD}\" \"${SERVER_PORT}\" >&3\n        timeout 10 cat <&3\n    )\n    # Our own query connection is always listed, otherwise the reply is not valid.\n    [[ \"${reply}\" == *\" client_type=1\"* ]] || return 1\n    grep -o ' client_type=0' <<<\"${reply}\" | wc -l\n}\n\n# Blocks until a TeamSpeak client sends its connection request to the voice port.\n# Other packets (port scans etc.) are ignored.\nWAKE_LISTENER='\n    use IO::Socket::IP;\n    my %o = (LocalPort => $ARGV[0], Proto => \"udp\");\n    my $s = IO::Socket::IP->new(%o, LocalHost => \"::\", V6Only => 0)\n         || IO::Socket::IP->new(%o, LocalHost => \"0.0.0.0\")\n         || die \"Cannot listen on UDP port $ARGV[0]: $@\\n\";\n    my $packet;\n    do { $s->recv($packet, 2048) } until $packet =~ \/^TS3INIT1\/;\n'\n\nwhile true; do\n    run_child \"$@\"\n    log \"Enabled: the server is stopped after ${DELAY} minute(s) without clients.\"\n    empty_since=${SECONDS}\n    warned=0\n    asleep=0\n\n    while [ \"${STOPPING}\" = 0 ] && kill -0 \"${CHILD}\" 2>\/dev\/null; do\n        sleep \"${CHECK_INTERVAL}\" &\n        wait -n \"${CHILD}\" $!\n        [ \"${STOPPING}\" = 0 ] && kill -0 \"${CHILD}\" 2>\/dev\/null || break\n\n        if ! clients=$(online_clients); then\n            # Never stop a server that might be in use.\n            empty_since=${SECONDS}\n            if [ \"${warned}\" = 0 ]; then\n                log \"WARNING: could not read the client list, the server keeps running.\"\n                log \"Set 'Server Query Admin Password' and make sure that 'Query Protocols' contains raw.\"\n                warned=1\n            fi\n            continue\n        fi\n        warned=0\n\n        if [ \"${clients}\" -gt 0 ]; then\n            empty_since=${SECONDS}\n        elif [ $((SECONDS - empty_since)) -ge $((DELAY * 60)) ]; then\n            log \"Nobody online for ${DELAY} minute(s), stopping the server.\"\n            asleep=1\n            kill -TERM \"${CHILD}\"\n            break\n        fi\n    done\n\n    wait_child\n    code=$?\n    [ \"${STOPPING}\" = 1 ] && exit 0\n    # ts3server ended on its own (crash): let the panel handle it as usual.\n    [ \"${asleep}\" = 1 ] || exit \"${code}\"\n\n    log \"Server is sleeping. It starts again when a client tries to connect.\"\n    run_child perl -e \"${WAKE_LISTENER}\" \"${SERVER_PORT}\"\n    wait_child\n    [ \"${STOPPING}\" = 1 ] && exit 0\n    log \"Connection attempt detected, starting the server.\"\ndone\nWRAPPER_EOF",
             "container": "ghcr.io\/pelican-eggs\/installers:alpine",
             "entrypoint": "ash"
         }
@@ -86,6 +86,36 @@
             "user_viewable": true,
             "user_editable": true,
             "rules": "required|string|max:6",
+            "field_type": "text"
+        },
+        {
+            "name": "Auto Shutdown",
+            "description": "Stop the TeamSpeak server while nobody is online and start it again when someone tries to connect. Requires a Server Query Admin Password and raw in Query Protocols. Restart the server after changing this.",
+            "env_variable": "AUTO_SHUTDOWN",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
+            "name": "Auto Shutdown Delay",
+            "description": "Minutes without any connected client before the server is stopped. Only used if Auto Shutdown is enabled.",
+            "env_variable": "AUTO_SHUTDOWN_DELAY",
+            "default_value": "15",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|between:1,1440",
+            "field_type": "text"
+        },
+        {
+            "name": "Server Query Admin Password",
+            "description": "Required for Auto Shutdown, letters and numbers only. Sets the password of the serveradmin query account on every start while Auto Shutdown is enabled.",
+            "env_variable": "SERVERADMIN_PASSWORD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|alpha_num|between:8,32",
             "field_type": "text"
         }
     ]
